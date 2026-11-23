@@ -89,12 +89,16 @@
   WORDS.forEach(function (word) { WORD_BY_JA[word.ja] = word; });
 
   /**
-   * 選択肢に書いてある文字列から、その語の反対側を返す。
-   * 意味を選ぶ問題なら英単語、単語を選ぶ問題なら訳。
+   * 選択肢に書いてある文字列から、その単語データを返す。
    * 単語リストには同じ英単語も同じ訳もないので、文字列から一意に引ける。
    */
+  function choiceWord(text, format) {
+    return (format === ASK_MEANING ? WORD_BY_JA[text] : WORD_BY_EN[text]) || null;
+  }
+
+  /** 選択肢の反対側。意味を選ぶ問題なら英単語、単語を選ぶ問題なら訳。 */
   function choiceCounterpart(text, format) {
-    var word = format === ASK_MEANING ? WORD_BY_JA[text] : WORD_BY_EN[text];
+    var word = choiceWord(text, format);
     if (!word) return '';
     return format === ASK_MEANING ? word.en : word.ja;
   }
@@ -102,38 +106,58 @@
   /* ------------------------------------------------------------ 品詞 */
 
   /*
-   * 4 択は同じ品詞でそろえる。品詞が混ざると、意味の形を見るだけで答えが
-   * 絞れてしまうため（動詞の問題に名詞の選択肢が 3 つ並ぶ、など）。
+   * 品詞は 2 か所で使う。
+   *   1. 単語の前に出す記号（名・動・形・副・前）
+   *   2. 4 択の選択肢をそろえる区分
+   * 2 で品詞が混ざると、意味の形を見るだけで答えが絞れてしまう
+   *（動詞の問題に名詞の選択肢が 3 つ並ぶ、など）。
    *
    * 品詞は意味の書き方から見分ける。
-   *   「〜を」「〜に」で始まる     → 動詞
+   *   「〜を」「〜に」で始まる       → 動詞
    *   「〜な」「〜の」「〜い」で終わる → 形容詞
-   *   「〜に」「〜と」で終わる      → 副詞
-   *   どれでもない                 → 名詞
-   * 動詞はさらに「〜」が付くかどうかで分ける。付く語だけを並べないと、
-   * 「〜」の有無で答えが浮いてしまう。
+   *   「〜に」「〜と」で終わる        → 副詞
+   *   どれでもない                   → 名詞
    *
-   * 前置詞・接続詞（via、despite、whereas など）も意味が「〜」で始まるため、
-   * 形だけでは動詞と区別できない。これは下の表で名指しして別の区分にする。
+   * ただし、この見分け方で合わない語もある。前置詞・接続詞（via、despite
+   * など）は意味が「〜」で始まるので動詞と区別できず、「支払い」のように
+   * 「い」で終わる名詞は形容詞に見える。
+   * そういう語は、すぐ下の POS_OVERRIDES に品詞ごとに名指しで書いておく。
    */
+
+  var NOUN = '名詞';
+  var VERB = '動詞';
+  var ADJECTIVE = '形容詞';
+  var ADVERB = '副詞';
+  var PREPOSITION = '前置詞・接続詞';
 
   /**
-   * 英語では形容詞・副詞・名詞・前置詞・接続詞なのに、日本語にすると
-   * 動詞の形になる語。上の規則では拾えないので、ここに書き出しておく。
+   * 規則だけでは正しい品詞にならない語を、品詞ごとに名指しで書き出す。
+   * 意味の書き方（日本語）と英語の品詞がずれる語がこれだけある。
+   * 単語を足したり意味を書き直したときは、ここも見直す。
    */
-  var POS_EXCEPTIONS = {
-    // 前置詞・接続詞。意味が「〜」で始まるので形だけでは動詞と見分けがつかない。
+  var POS_OVERRIDES = {};
+  POS_OVERRIDES[PREPOSITION] = [
+    // 意味が「〜」で始まるので、形だけでは動詞と見分けがつかない前置詞・接続詞。
     // 「〜を承認する」の中に「〜を経由して」が混ざらないよう、名指しで分ける。
-    via: '前置詞/接続詞', despite: '前置詞/接続詞', throughout: '前置詞/接続詞',
-    regarding: '前置詞/接続詞', concerning: '前置詞/接続詞', whereas: '前置詞/接続詞',
-    unless: '前置詞/接続詞', whether: '前置詞/接続詞', beyond: '前置詞/接続詞',
-    within: '前置詞/接続詞', besides: '前置詞/接続詞', upon: '前置詞/接続詞',
-    alongside: '前置詞/接続詞',
+    'via', 'despite', 'throughout', 'regarding', 'concerning', 'whereas',
+    'unless', 'whether', 'beyond', 'within', 'besides', 'upon', 'alongside'
+  ];
+  POS_OVERRIDES[ADVERB] = [
+    // 意味が「〜に」「〜と」で終わらないため、名詞に見える副詞。
+    'approximately', 'otherwise', 'accordingly'
+  ];
+  POS_OVERRIDES[NOUN] = [
+    // 意味が「い」で終わるため、形容詞に見える名詞。
+    'payment', 'installment'
+  ];
 
-    // 日本語にすると副詞・名詞の形にならない副詞と名詞。
-    approximately: '副詞', otherwise: '副詞', accordingly: '副詞',
-    payment: '名詞', installment: '名詞'
-  };
+  /** 単語 -> 品詞。POS_OVERRIDES を引きやすい向きに直したもの。 */
+  var POS_BY_WORD = {};
+  Object.keys(POS_OVERRIDES).forEach(function (pos) {
+    POS_OVERRIDES[pos].forEach(function (en) {
+      POS_BY_WORD[en] = pos;
+    });
+  });
 
   var NOMINALIZER = /(もの|こと|ひと|ところ|とき|人|所|物|事)$/;
   var ADJECTIVE_TAIL = /(できる|ている|がある|のある|にある|に値する)$/;
@@ -144,24 +168,56 @@
     return ja.split('、')[0].replace(/（[^）]*）/g, '');
   }
 
+  /** その単語の品詞。名指しの表が優先で、なければ意味の書き方から見分ける。 */
   function partOfSpeech(word) {
-    if (POS_EXCEPTIONS[word.en]) return POS_EXCEPTIONS[word.en];
+    if (POS_BY_WORD[word.en]) return POS_BY_WORD[word.en];
     var sense = firstSense(word.ja);
-    if (NOMINALIZER.test(sense)) return '名詞';
-    if (sense.indexOf('〜') >= 0 && /ない$/.test(sense)) return '副詞';   // 「めったに〜ない」
-    if (ADJECTIVE_TAIL.test(sense) || /[なのいた]$/.test(sense)) return '形容詞';
-    if (sense.charAt(0) === '〜') return '動詞/〜';
-    if (/[にと]$/.test(sense)) return '副詞';
-    if (VERB_TAIL.test(sense)) return '動詞/自';
-    return '名詞';
+    if (NOMINALIZER.test(sense)) return NOUN;
+    if (sense.indexOf('〜') >= 0 && /ない$/.test(sense)) return ADVERB;   // 「めったに〜ない」
+    if (ADJECTIVE_TAIL.test(sense) || /[なのいた]$/.test(sense)) return ADJECTIVE;
+    if (sense.charAt(0) === '〜') return VERB;
+    if (/[にと]$/.test(sense)) return ADVERB;
+    if (VERB_TAIL.test(sense)) return VERB;
+    return NOUN;
   }
 
-  /** 品詞ごとの単語の添字。選択肢はここから選ぶ。 */
-  var WORDS_BY_POS = {};
-  WORDS.forEach(function (word, index) {
+  /**
+   * 選択肢をそろえるための区分。品詞よりも細かく、動詞だけは意味が「〜」で
+   * 始まるかどうかで分ける。「〜」が付く語と付かない語を混ぜると、
+   * 「〜」の有無だけで答えが浮いてしまうため。
+   */
+  function choiceGroup(word) {
     var pos = partOfSpeech(word);
-    (WORDS_BY_POS[pos] = WORDS_BY_POS[pos] || []).push(index);
+    if (pos !== VERB) return pos;
+    return firstSense(word.ja).charAt(0) === '〜' ? '動詞（〜あり）' : '動詞（〜なし）';
+  }
+
+  /** 区分ごとの単語の添字。ダミーの選択肢はここから選ぶ。 */
+  var WORDS_BY_CHOICE_GROUP = {};
+  WORDS.forEach(function (word, index) {
+    var group = choiceGroup(word);
+    (WORDS_BY_CHOICE_GROUP[group] = WORDS_BY_CHOICE_GROUP[group] || []).push(index);
   });
+
+  /*
+   * 画面に出す品詞の記号。四角の中に 1 文字で出す。
+   * 四角だけ見て分かるよう、マウスを乗せたときの説明には品詞の名前を出す。
+   */
+  var POS_MARKS = {};
+  POS_MARKS[NOUN] = { mark: '名', css: 'noun' };
+  POS_MARKS[VERB] = { mark: '動', css: 'verb' };
+  POS_MARKS[ADJECTIVE] = { mark: '形', css: 'adj' };
+  POS_MARKS[ADVERB] = { mark: '副', css: 'adv' };
+  POS_MARKS[PREPOSITION] = { mark: '前', css: 'prep' };
+
+  /** 単語の品詞を四角囲みの 1 文字で表す。分からないときは何も出さない。 */
+  function posTag(word) {
+    var pos = partOfSpeech(word);
+    var label = POS_MARKS[pos];
+    if (!label) return '';
+    return '<span class="pos pos-' + label.css + '" title="' + pos + '">' +
+      label.mark + '</span>';
+  }
 
   /* ============================================================ 保存まわり */
 
@@ -186,7 +242,7 @@
     }
   })();
 
-  var saveFailed = false;   // 一度でも保存に失敗したか
+  var saveFailed = false;   // 直前の保存に失敗したか（成功すると false に戻る）
 
   function progressKey(email) {
     return 'toeic.progress.' + email;
@@ -270,47 +326,46 @@
     return format === ASK_MEANING ? word.ja : word.en;
   }
 
+  var MAX_PICK_ATTEMPTS = 800;   // ダミーを引き直す上限。埋まらないまま延々と回さないための歯止め
+
+  /** すべての単語の添字。区分の中だけで選択肢が埋まらなかったときの引き直し先。 */
+  var ALL_WORD_INDEXES = WORDS.map(function (word, index) { return index; });
+
+  /**
+   * ダミーの選択肢を、4 つそろうまで pool（単語の添字の配列）から引いて picked に足す。
+   * すでに使った文字列と、語義の頭が同じものは選ばない。
+   * 「〜を捨てる」が 2 つ並ぶと、正解が 2 つあることになってしまうため。
+   */
+  function addDummyChoices(picked, pool, format, used) {
+    var attempts = 0;
+    while (picked.length < CHOICE_COUNT && attempts++ < MAX_PICK_ATTEMPTS) {
+      var candidate = pool[Math.floor(Math.random() * pool.length)];
+      var text = choiceTextOf(WORDS[candidate], format);
+      var sense = firstSense(WORDS[candidate].ja);
+      if (used.texts[text] || used.senses[sense]) continue;
+      used.texts[text] = true;
+      used.senses[sense] = true;
+      picked.push(candidate);
+    }
+  }
+
   /**
    * 1 問作る。ダミーの選択肢だけをランダムに選ぶ。
    * 出題そのものの順番はセット順のままで、ここでは入れ替えない。
    */
   function createQuestion(wordIndex, format) {
     var answer = WORDS[wordIndex];
-    var sameParts = WORDS_BY_POS[partOfSpeech(answer)];
 
-    // 同じ文字列はもちろん、語義の頭が同じものも避ける。
-    // 「〜を捨てる」が 2 つ並ぶと、正解が 2 つあることになってしまう。
-    var usedTexts = {};
-    var usedSenses = {};
-    usedTexts[choiceTextOf(answer, format)] = true;
-    usedSenses[firstSense(answer.ja)] = true;
+    // 正解の単語も「使った」側に入れておく。これでダミーとして引き直されない。
+    var used = { texts: {}, senses: {} };
+    used.texts[choiceTextOf(answer, format)] = true;
+    used.senses[firstSense(answer.ja)] = true;
 
     var pickedIndexes = [wordIndex];
-    var attempts = 0;
-    while (pickedIndexes.length < CHOICE_COUNT && attempts++ < 800) {
-      var candidate = sameParts[Math.floor(Math.random() * sameParts.length)];
-      if (candidate === wordIndex) continue;
-      var text = choiceTextOf(WORDS[candidate], format);
-      var sense = firstSense(WORDS[candidate].ja);
-      if (usedTexts[text] || usedSenses[sense]) continue;
-      usedTexts[text] = true;
-      usedSenses[sense] = true;
-      pickedIndexes.push(candidate);
-    }
-
+    addDummyChoices(pickedIndexes, WORDS_BY_CHOICE_GROUP[choiceGroup(answer)], format, used);
     // 区分の語数が足りず 4 つ埋まらなかったときは、全体から埋める。
     // 選択肢が 3 つしかない問題が出るよりはましなので。
-    attempts = 0;
-    while (pickedIndexes.length < CHOICE_COUNT && attempts++ < 800) {
-      var spare = Math.floor(Math.random() * WORDS.length);
-      if (spare === wordIndex) continue;
-      var spareText = choiceTextOf(WORDS[spare], format);
-      var spareSense = firstSense(WORDS[spare].ja);
-      if (usedTexts[spareText] || usedSenses[spareSense]) continue;
-      usedTexts[spareText] = true;
-      usedSenses[spareSense] = true;
-      pickedIndexes.push(spare);
-    }
+    addDummyChoices(pickedIndexes, ALL_WORD_INDEXES, format, used);
     shuffle(pickedIndexes);
 
     return {
@@ -590,10 +645,12 @@
   /**
    * 単語帳の 1 行。
    * leading には行頭に出すもの（◯✗ や回数のバッジ）、trailing には行末に出すものを渡す。
+   * 品詞の記号は単語のすぐ前に入れる。
    */
   function wordRow(word, leading, trailing) {
     return '<div class="wb-item">' +
       (leading || '') +
+      posTag(word) +
       '<div class="en">' + escapeHtml(word.en) + '</div>' +
       '<div class="ja">' + escapeHtml(word.ja) + '</div>' +
       (trailing || '') +
@@ -771,7 +828,7 @@
       '</div>' +
       startButtonOrFinishedNote(day, nextTestId) +
       freeTestsCard(day) +
-      statsCard(day);
+      statsCard();
 
     bindNav();
     onClickWithValue('data-start', function (testId) {
@@ -998,11 +1055,12 @@
       if (answered && index === question.answerIndex) classes += ' correct';
       else if (answered && index === question.chosenIndex) classes += ' wrong';
 
-      // 回答した後は、選ばなかった選択肢にも反対側を書き足す。
+      // 回答した後は、選ばなかった選択肢にも反対側と品詞を書き足す。
       // 外した 3 語もその場で覚えられるようにするため。
-      var counterpart = answered ? choiceCounterpart(choice, question.format) : '';
+      var word = answered ? choiceWord(choice, question.format) : null;
+      var counterpart = word ? choiceCounterpart(choice, question.format) : '';
       var sub = counterpart
-        ? '<span class="sub">' + escapeHtml(counterpart) + '</span>'
+        ? '<span class="sub">' + posTag(word) + escapeHtml(counterpart) + '</span>'
         : '';
 
       return '<button class="' + classes + '" data-choice="' + index + '"' +
@@ -1220,8 +1278,9 @@
     var day = progress.days[date];
     var cells = TEST_IDS.map(function (testId) {
       var test = day.tests[testId];
-      if (!test || test.skipped) return test ? 'skip' : '—';
-      if (test.noMistakes) return '—';
+      if (!test) return '—';                  // その日はまだ作られていない
+      if (test.skipped) return 'skip';        // 前日の記録がなく、受けずに済んだ
+      if (test.noMistakes) return '—';        // 間違いがなく、出題するものがなかった
       var score = testScore(test);
       return (test.finished ? '' : '…') + score.correct + '/' + score.total;
     });
