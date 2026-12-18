@@ -438,6 +438,18 @@
   }
 
   /**
+   * 開いただけで終わった過去の日の記録を消す。何も残っていない日なので、
+   * 履歴にも引き継ぎコードにも出さず、保存するデータも増やさない。
+   */
+  function forgetUntouchedDays(before) {
+    Object.keys(progress.days).forEach(function (date) {
+      if (date < before && isUntouchedDay(progress.days[date])) {
+        delete progress.days[date];
+      }
+    });
+  }
+
+  /**
    * 今日の記録を返す。まだなければ作る（出題範囲の先頭から 30 語を切り出す）。
    * 先頭位置を進めるのは 1 本目を終えたときだけなので、ここで作っただけでは
    * 範囲は動かない。開いて受けずにやめた日の 30 語は、次に受ける日にまた出る。
@@ -446,6 +458,7 @@
     var today = dateKey();
     if (progress.days[today]) return progress.days[today];
 
+    forgetUntouchedDays(today);
     var previousDate = lastStudiedDate(today);
 
     // 一巡の区切りを毎回そろえるため、末尾をまたがずにそこで打ち切る。
@@ -589,6 +602,17 @@
       if (question.chosenIndex === question.answerIndex) score.correct++;
     });
     return score;
+  }
+
+  /**
+   * 開いただけで、1 問も答えずに終わった日か。
+   * 中身のないテスト（前日の記録がない日の②など）は数に入れない。
+   */
+  function isUntouchedDay(day) {
+    return TEST_IDS.every(function (testId) {
+      var test = day.tests[testId];
+      return !test || !test.questions.length || !testScore(test).answered;
+    });
   }
 
   function isDayFinished(day) {
@@ -1327,7 +1351,11 @@
   /* ============================================================ 履歴 */
 
   function renderHistory() {
-    var dates = Object.keys(progress.days).sort().reverse();
+    // 開いただけで 1 問も答えなかった日は、書くことがないので行を出さない。
+    var dates = Object.keys(progress.days)
+      .filter(function (date) { return !isUntouchedDay(progress.days[date]); })
+      .sort()
+      .reverse();
 
     root.innerHTML = headerBar() + navTabs('history') +
       '<div class="card"><h2>履歴</h2>' +
