@@ -18,12 +18,14 @@
  *
  *   Progress = {
  *     version:       保存形式の版。古い版は読み捨てる
- *     nextWordIndex: 次のテストで出す先頭の単語（WORDS の添字）
+ *     nextWordIndex: 次のテストで出す先頭の単語（WORDS の添字）。
+ *                    1 本目を終えたときだけ進む。開いただけの日は動かない
  *     days:          { "YYYY-MM-DD": Day }
  *     mistakeCounts: { "<英単語>": { count, lastDate } }  … 間違えた回数
  *     createdAt:     "YYYY-MM-DD"
  *   }
  *   Day  = { wordIndexes: number[], previousDate: string|null, tests: { [テストID]: Test } }
+ *          previousDate は 2 本目に出す日。前に 1 本目を終えた日を指す。
  *          tests には 3 本のテストのほか、自由に受けるテスト（random / reviewWrong）も入る。
  *          自由テストは受けるたびに作り直すので、引き継ぎコードには含めない。
  *   Test = { questions: Question[], finished: boolean,
@@ -392,15 +394,40 @@
 
   /* ============================================================ 1 日の進行 */
 
-  /** 今日の記録を返す。まだなければ作る（今日の 30 語を切り出して先頭位置を進める）。 */
+  /** その日の 1 本目（今日のテスト）を終えているか。 */
+  function isFirstTestFinished(day) {
+    return !!(day.tests.today && day.tests.today.finished);
+  }
+
+  /** 2 本目で復習する日。date より前で、最後に 1 本目を終えた日を返す。 */
+  function lastStudiedDate(date) {
+    return Object.keys(progress.days)
+      .filter(function (key) {
+        return key < date && isFirstTestFinished(progress.days[key]);
+      })
+      .sort()
+      .pop() || null;
+  }
+
+  /**
+   * 出題範囲をその日の次の語へ進める。1 本目を終えたときだけ呼ぶ。
+   * その日の範囲から計算するので、何度呼んでも二重には進まない。
+   */
+  function advanceWordRange(day) {
+    progress.nextWordIndex =
+      (day.wordIndexes[0] + day.wordIndexes.length) % WORD_COUNT;
+  }
+
+  /**
+   * 今日の記録を返す。まだなければ作る（出題範囲の先頭から 30 語を切り出す）。
+   * 先頭位置を進めるのは 1 本目を終えたときだけなので、ここで作っただけでは
+   * 範囲は動かない。開いて受けずにやめた日の 30 語は、次に受ける日にまた出る。
+   */
   function todayRecord() {
     var today = dateKey();
     if (progress.days[today]) return progress.days[today];
 
-    var previousDate = Object.keys(progress.days)
-      .filter(function (key) { return key < today; })
-      .sort()
-      .pop() || null;
+    var previousDate = lastStudiedDate(today);
 
     // 一巡の区切りを毎回そろえるため、末尾をまたがずにそこで打ち切る。
     // 1200 は 30 で割り切れるので、どの日もちょうど 30 語になる。
@@ -409,7 +436,6 @@
     for (var i = 0; i < takeCount; i++) {
       wordIndexes.push(progress.nextWordIndex + i);
     }
-    progress.nextWordIndex = (progress.nextWordIndex + takeCount) % WORD_COUNT;
 
     var previousDay = previousDate ? progress.days[previousDate] : null;
     progress.days[today] = {
@@ -950,9 +976,12 @@
     var finishedDays = Object.keys(progress.days).filter(function (key) {
       return isDayFinished(progress.days[key]);
     }).length;
-    // 今の一巡で何語目まで進んだか。ちょうど一巡し終えた日は全語数を出す。
-    var studiedWords = progress.nextWordIndex ||
-      (Object.keys(progress.days).length ? WORD_COUNT : 0);
+    // 今の一巡で何語目まで進んだか。一巡し終えると先頭位置が 0 に戻るので、
+    // 1 本目を一度でも終えていれば全語数、まだなら 0 とみなす。
+    var studied = Object.keys(progress.days).some(function (key) {
+      return isFirstTestFinished(progress.days[key]);
+    });
+    var studiedWords = progress.nextWordIndex || (studied ? WORD_COUNT : 0);
     var mistakeWords = Object.keys(progress.mistakeCounts).length;
 
     return '<div class="card stack-top"><h2>これまで</h2>' +
@@ -1123,6 +1152,8 @@
     }
     test.finished = true;
     test.finishedAt = new Date().toISOString();
+    // 1 本目を終えて初めて、出題範囲が次の語へ進む。
+    if (screen.testId === 'today') advanceWordRange(todayRecord());
     saveProgress();
     showScreen('result', { testId: screen.testId });
   }
@@ -1414,8 +1445,11 @@
       }
 
       restored.days[date] = day;
-      previousDay = day;
-      previousDate = date;
+      // 2 本目に出すのは、最後に 1 本目を終えた日。受けずに終わった日は飛ばす。
+      if (day.tests.today.finished) {
+        previousDay = day;
+        previousDate = date;
+      }
     });
 
     (parts[4] ? parts[4].split(';') : []).forEach(function (entry) {
